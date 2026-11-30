@@ -272,7 +272,7 @@ html.x-land dialog.connect-modal .modal-frame {
 
 html.x-land dialog.connect-modal .device-view {
     padding-right: 0 !important;
-    padding-bottom: 58px !important;   /* 横排工具栏厚度，JS 也认这个数 */
+    /* padding-bottom 由 JS 按「抽屉展开/收起」写 inline（收起=0 画面吃满） */
 }
 
 html.x-land dialog.connect-modal .control-buttons-list.control-wrapper {
@@ -281,7 +281,7 @@ html.x-land dialog.connect-modal .control-buttons-list.control-wrapper {
     left: 0 !important;
     right: 0 !important;
     width: auto !important;
-    height: 58px !important;
+    height: calc(var(--x-btn, 44px) + 14px) !important;
     display: flex !important;
     flex-direction: row !important;
     flex-wrap: nowrap;
@@ -292,13 +292,20 @@ html.x-land dialog.connect-modal .control-buttons-list.control-wrapper {
     overflow-x: auto;
     overflow-y: hidden;
     border-radius: 10px 10px 0 0;
+    /* 抽屉式：默认滑到画面下方藏起来，点底边拉手才升起来 */
+    transform: translateY(calc(100% + 4px));
+    transition: transform .22s ease;
+}
+
+html.x-land.x-side dialog.connect-modal .control-buttons-list.control-wrapper {
+    transform: translateY(0);
 }
 
 html.x-land dialog.connect-modal .control-buttons-list .control-button {
     flex: 0 0 auto;
     margin: 0 !important;
-    width: 44px !important;
-    height: 44px !important;
+    width: var(--x-btn, 44px) !important;
+    height: var(--x-btn, 44px) !important;
 }
 
 html.x-land dialog.connect-modal .control-buttons-list .x-tool[data-x="full"] {
@@ -321,7 +328,7 @@ html.x-land dialog.connect-modal .control-buttons-list .x-tool[data-x="full"] {
 .x-qmenu {
     position: fixed;
     z-index: 60;
-    right: 62px;
+    right: calc(var(--x-btn, 44px) + 18px);
     top: 50%;
     transform: translateY(-50%);
     display: flex;
@@ -334,7 +341,7 @@ html.x-land dialog.connect-modal .control-buttons-list .x-tool[data-x="full"] {
     -webkit-backdrop-filter: blur(10px);
     backdrop-filter: blur(10px);
 }
-html.x-rot .x-qmenu { right: auto; left: 62px; }
+html.x-rot .x-qmenu { right: auto; left: calc(var(--x-btn, 44px) + 18px); }
 .x-qmenu .x-qitem {
     display: flex;
     flex-direction: column;
@@ -387,10 +394,7 @@ html.x-rot .x-qmenu { right: auto; left: 62px; }
     background: rgba(255, 255, 255, .12);
 }
 
-/* 桌面有鼠标，工具栏常显，「显示/隐藏工具栏」没有意义（只给触屏防挡画面用） */
-html:not(.x-touch) .control-buttons-list .x-tool[data-x="side"] {
-    display: none;
-}
+/* 桌面也有抽屉了，☰ 一样要能点（展开时点它收起） */
 
 /* 顶部这三个和原生按钮之间拉一条分隔线（用 inset 阴影，不占盒高，
  * 否则 svg 会被挤成 29px，比原生小 1px） */
@@ -449,11 +453,7 @@ html.x-side .x-edge-handle {
     display: none;
 }
 
-/* 鼠标/触控板设备（桌面）不需要右边缘热区：它和黑边里的竖排工具条会打架，
- * 桌面本来就有 ☰ 按钮。 */
-html:not(.x-touch) .x-edge-handle {
-    display: none !important;
-}
+/* 桌面也靠右边缘拉手呼出抽屉（细条版样式在文件末尾）。 */
 
 /* 全屏时把状态栏让出来一点，避免 iOS 下拉手势误触 */
 html.x-full body {
@@ -561,4 +561,127 @@ html.x-touch dialog.connect-modal .control-buttons-list .control-button {
 .bookmark-reminder,
 .admin-scope-banner {
     display: none !important;
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 桌面（鼠标）抽屉工具栏 + 图标随窗口缩放          2026-11-27
+ * 全部限定 html:not(.x-touch)：手机那边是满屏 + 安全区 + 手指热区，
+ * 尺寸口径完全不同，手机端的任何规则都别在这里重写。
+ * ──────────────────────────────────────────────────────────────────────
+ * 桌面此前工具栏常显贴右、吃掉 58px。现在跟手机一致：默认收起，
+ * 点右缘拉手（横屏点底边拉手）滑出，点画面 / Esc / ☰ 收起。
+ * 竖屏是覆盖式（画面尺寸不变，开关不缩放）；横屏是让位式（见上方 x-land 块）。
+ * ══════════════════════════════════════════════════════════════════════ */
+
+/* 按钮/图标尺寸：一条 CSS 变量驱动，由 JS 的 uiScale() 按窗口短边写进 <html>。
+ * 原生 bundle.css 是 2.143rem，必须 !important 才压得住。 */
+html:not(.x-touch) .control-buttons-list .control-button,
+html:not(.x-touch) .control-buttons-list .x-tool {
+    width: var(--x-btn, 44px) !important;
+    height: var(--x-btn, 44px) !important;
+    margin: calc(var(--x-btn, 44px) * 0.26) auto !important;
+}
+
+/* 竖屏：竖条从右边滑出/滑入（:not(.x-land) 必须有——横屏抽屉在下面
+ * 那套 x-land 规则里，同特异性时谁写在后谁赢，别互相盖） */
+html:not(.x-touch):not(.x-land) dialog.connect-modal .control-buttons-list.control-wrapper {
+    width: calc(var(--x-btn, 44px) + 10px) !important;
+    transform: translateX(calc(100% + 4px));
+}
+
+html:not(.x-touch):not(.x-land).x-side dialog.connect-modal .control-buttons-list.control-wrapper {
+    transform: translateX(0);
+}
+
+/* 滑出去的抽屉怎么藏：**不能靠 overflow:hidden 裁**——device-view 裁了，
+ * 画面本身溢出的那几像素也跟着被切（窄窗口下画面上右侧被啃掉一条）。
+ * 改用 opacity + pointer-events：滑到外面那一截本来就看不见，双保险；
+ * 拉手挂在 dialog 上、fixed 贴窗口边缘，不受影响。 */
+html:not(.x-touch) dialog.connect-modal .control-buttons-list.control-wrapper {
+    opacity: 0;
+    pointer-events: none;
+    transition: transform .22s ease, opacity .15s ease;
+}
+
+html:not(.x-touch).x-side dialog.connect-modal .control-buttons-list.control-wrapper {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+/* 拉手：视觉 6px（手机 16px，手指要粗；桌面鼠标不用），
+ * 点击热区用伪元素往四周扩，看着细、点着不费劲。悬停微涨提示可点。 */
+html:not(.x-touch) .x-edge-handle {
+    display: block !important;
+    /* absolute 相对 dialog（= 画面）。用 fixed 会漂到整个浏览器窗口的边上，
+     * 画面窄的时候拉手离画面老远，找不到。
+     * 位置在**画面外面**（right: -10px），不压画面上；全屏时外面没地方，
+     * 由 JS 加 x-edge-in 退回画面边缘（见 placeHandle）。 */
+    position: absolute;
+    right: -10px;
+    width: 10px;
+    height: 96px;
+    border-radius: 0 8px 8px 0;
+    /* 深底 + 亮描边：页面浅色和画面深色两种背景上都分得开
+     * （原来浅灰半透明压在浅灰页面上几乎看不见） */
+    background: rgba(86, 92, 108, .92);
+    border: 1px solid rgba(255, 255, 255, .3);
+    box-sizing: border-box;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+    opacity: .92;
+    cursor: pointer;
+    transition: opacity .15s ease, width .15s ease, height .15s ease;
+}
+
+html:not(.x-touch) .x-edge-handle::after {
+    content: '';
+    position: absolute;
+    top: -8px;
+    bottom: -8px;
+    left: -6px;
+    right: -6px;
+}
+
+html:not(.x-touch) .x-edge-handle:hover {
+    opacity: 1;
+    width: 14px;
+}
+
+/* 全屏/贴边时外面没地方站，退回画面边缘 */
+html:not(.x-touch).x-edge-in .x-edge-handle {
+    right: 0;
+}
+
+/* 抽屉展开后拉手要消失（原规则是 html.x-side .x-edge-handle{display:none}，
+ * 但上面那条 display:block!important 会压住它，这里显式压回去） */
+html:not(.x-touch).x-side .x-edge-handle {
+    display: none !important;
+}
+
+/* 桌面横屏：拉手跟着抽屉走，改成贴画面底边居中的小横条 */
+html:not(.x-touch).x-land .x-edge-handle {
+    right: auto;
+    left: 50%;
+    top: auto;
+    /* 贴在画面**下方外面**，不压游戏画面；全屏时退回画面内 */
+    bottom: -10px;
+    transform: translateX(-50%);
+    width: 150px;
+    height: 10px;
+    border-radius: 0 0 8px 8px;
+}
+
+html:not(.x-touch).x-land .x-edge-handle::after {
+    top: -6px;
+    bottom: -6px;
+    left: -8px;
+    right: -8px;
+}
+
+html:not(.x-touch).x-land .x-edge-handle:hover {
+    width: 150px;
+    height: 14px;
+}
+
+html:not(.x-touch).x-land.x-edge-in .x-edge-handle {
+    bottom: 0;
 }

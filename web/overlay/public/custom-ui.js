@@ -11,6 +11,26 @@
     var root = document.documentElement;
     var host = null;   // 当前 dialog
     var bar = null;
+    var qMenu = null;  // 画质二级菜单（提到顶层：applySide 收起工具栏时也要关它）
+
+    function closeQMenu() {
+        if (qMenu && qMenu.parentNode) qMenu.parentNode.removeChild(qMenu);
+        qMenu = null;
+    }
+
+    /* 画质二级菜单「点别处就收起」。
+     * 原来挂的是 document 的 click + once：画面上盖着 touch-layer，触摸不产生
+     * click；点工具栏又会被 cw 的 stopPropagation 截住 —— 那条监听到不了，
+     * 结果只有再点一次画质按钮才能关。改成捕获阶段的 pointerdown：
+     * 任何按下都先经过 document，还不用等 click 合成。 */
+    function qMenuGuard(ev) {
+        if (!qMenu) return;
+        var t = ev.target;
+        if (t && t.closest && t.closest('.x-qmenu, [data-x="quality"]')) return;
+        closeQMenu();
+    }
+    document.addEventListener('pointerdown', qMenuGuard, true);
+    document.addEventListener('touchstart', qMenuGuard, { capture: true, passive: true });
 
     /* 触屏判定：媒体查询在部分内嵌浏览器（包括桌面客户端里的 webview）不可靠，
      * 自己判一次挂到 <html> 上，CSS 只认这个类。 */
@@ -107,8 +127,10 @@
     function controlBarWidth(dlg) {
         var cw = dlg.querySelector('.control-buttons-list');
         if (!cw) return 0;
+        // 桌面竖屏：抽屉是覆盖式，收起/展开都不占画面宽度（开关时画面不缩放）
+        if (!root.classList.contains('x-touch')) return 0;
         // 触屏设备工具栏默认是滑出隐藏的，不占画面宽度
-        if (root.classList.contains('x-touch') && !root.classList.contains('x-side')) return 0;
+        if (!root.classList.contains('x-side')) return 0;
         var cs = getComputedStyle(cw);
         if (cs.display === 'none' || cs.visibility === 'hidden') return 0;
         var r = cw.getBoundingClientRect();
@@ -131,15 +153,11 @@
             dv.style.removeProperty('padding-bottom');
             return;
         }
-        var cw = dlg.querySelector('.control-buttons-list');
         var land = root.classList.contains('x-land');
         var barW = 0, barH = 0;
-        if (cw) {
-            // 横屏时厚度是 CSS 写死的 BAR_THICK：不能去量它自己的高度（height 由
-            // 这个 padding 决定，互相喂就会越算越大）。
-            if (land) barH = BAR_THICK;
-            else barW = controlBarWidth(dlg) || Math.round(cw.getBoundingClientRect().width) || BAR_THICK;
-        }
+        /* 桌面竖屏覆盖式：barW 恒 0。这里千万别再「量工具栏自身宽度」兜底——
+         * 收起时那会回退成 58px，画面就白缩一条（看着开关没反应）。 */
+        if (land && root.classList.contains('x-side')) barH = controlBarThick();
         var pr = barW ? barW + 'px' : '0px';
         var pb = barH ? barH + 'px' : '0px';
         if (dv.style.getPropertyValue('padding-right') !== pr) dv.style.setProperty('padding-right', pr, 'important');
@@ -166,9 +184,8 @@
         var chgt = Math.round(parseFloat(c.style.height) || c.getBoundingClientRect().height || 0);
         if (!cwid || !chgt) return;
         var land = root.classList.contains('x-land');
-        var hideBar = root.classList.contains('x-touch') && !root.classList.contains('x-side');
-        var barW = hideBar ? 0 : (land ? 0 : (Math.round(cw.getBoundingClientRect().width) || BAR_THICK));
-        var barH = hideBar ? 0 : (land ? BAR_THICK : 0);
+        var barW = 0;
+        var barH = (land && root.classList.contains('x-side')) ? controlBarThick() : 0;
         var headerH = 0;
         var hd = dlg.querySelector('.modal-header');
         if (hd) {
@@ -187,8 +204,50 @@
      * 拿不到真实盒子时用它兜底。 */
     var BAR_THICK = 58;
     function controlBarThick() {
-        if (root.classList.contains('x-touch') && !root.classList.contains('x-side')) return 0;
-        return BAR_THICK;
+        if (!root.classList.contains('x-side')) return 0;
+        // 触屏横屏（x-rot）走另一套布局，这个数只给桌面横排用
+        if (root.classList.contains('x-touch')) return BAR_THICK;
+        /* 桌面横排条高度 = 按钮 + 上下 padding，由 CSS 里的 --x-btn 决定，
+         * 不再写死 58（窗口小的时候按钮会缩）。量自己是安全的：它的高度
+         * 跟 device-view 的 padding 无关，不存在「互相喂越算越大」。 */
+        var dlg = host || document.querySelector('dialog.connect-modal');
+        var cw = dlg && dlg.querySelector('.control-buttons-list');
+        var h = cw ? Math.round(cw.getBoundingClientRect().height) : 0;
+        return h > 0 ? h : BAR_THICK;
+    }
+
+    /* 拉手默认站在画面外面（下沿/右缘之外的空白里），不压画面。
+     * 全屏或窗口贴边时外面没地方，就加 x-edge-in 退回画面边缘，
+     * 否则它会跑到视口外头、彻底点不到。 */
+    function placeHandle() {
+        var dlg = host;
+        if (!dlg || root.classList.contains('x-touch')) return;
+        if (!dlg.querySelector('.x-edge-handle')) return;
+        var r = dlg.getBoundingClientRect();
+        var land = root.classList.contains('x-land');
+        var gap = land ? (window.innerHeight - r.bottom) : (window.innerWidth - r.right);
+        var inside = gap < 12;
+        if (inside !== root.classList.contains('x-edge-in')) {
+            root.classList.toggle('x-edge-in', inside);
+        }
+    }
+
+    /* 桌面图标尺寸跟窗口走：按短边算，上限 44、下限 24（鼠标比手指准，
+     * 可以缩得比手机小）。手机端一概不设，保持原来的定值 44/36。 */
+    var BTN_MIN = 24, BTN_MAX = 44;
+    function uiScale() {
+        if (!root) return 0;
+        if (root.classList.contains('x-touch')) {
+            if (root.style.getPropertyValue('--x-btn')) root.style.removeProperty('--x-btn');
+            return 0;
+        }
+        var vmin = Math.min(window.innerWidth || 0, window.innerHeight || 0);
+        if (!vmin) return 0;
+        var btn = Math.round(vmin * 0.055);
+        if (btn > BTN_MAX) btn = BTN_MAX;
+        if (btn < BTN_MIN) btn = BTN_MIN;
+        if (root.style.getPropertyValue('--x-btn') !== btn + 'px') root.style.setProperty('--x-btn', btn + 'px');
+        return btn;
     }
 
     function pinCanvas() {
@@ -285,6 +344,7 @@
         applyRotate(c, rot);
         fitDialogWidth(dlg);
         fitDialogBox(dlg);
+        placeHandle();
     }
 
     /* 播放器自己会写 transform: scale(x)（origin: top left），所以这里只能在它
@@ -371,7 +431,14 @@
 
     function applySide(on) {
         root.classList.toggle('x-side', !!on);
+        if (!on) closeQMenu();     // 工具栏都收起来了，二级菜单不能孤零零挂着
         if (on) ensureBackdropHost();
+        /* 桌面：横屏抽屉展开要让出底部一条、收起要还回去，得按新口径重算。
+         * 手机画面本来就不吃工具栏尺寸，跳过更安全。 */
+        if (!root.classList.contains('x-touch') && host) {
+            try { pinCanvas(); } catch (e) {}
+            try { placeHandle(); } catch (e) {}
+        }
     }
 
     /* backdrop 必须在 .device-view 里，和工具栏同一父级，z-index 才谈得上比较；
@@ -522,11 +589,6 @@
             { v: 1600, label: '1.6K', note: '电脑看' },
             { v: 2400, label: '2.4K', note: '最清晰' }
         ];
-        var qMenu = null;
-        function closeQMenu() {
-            if (qMenu && qMenu.parentNode) qMenu.parentNode.removeChild(qMenu);
-            qMenu = null;
-        }
         function applyQuality(v) {
             closeQMenu();
             if (v === qNow()) return;
@@ -569,10 +631,7 @@
             var host = document.querySelector('.device-view') || document.body;
             host.appendChild(m);
             qMenu = m;
-            // 点菜单以外的任何地方收起（延后一拍，别被这次点击立刻关掉）
-            setTimeout(function () {
-                document.addEventListener('click', closeQMenu, { once: true });
-            }, 0);
+            // 「点别处收起」交给顶层的 qMenuGuard（pointerdown 捕获），这里不用再挂。
         }
 
         cw.addEventListener('click', function (ev) {
@@ -735,7 +794,7 @@
     }
 
     function buildEdge(dlg) {
-        if (dlg.querySelector('.x-edge-handle')) return;
+        if (document.querySelector('.x-edge-handle')) return;
         var h = document.createElement('div');
         h.className = 'x-edge-handle';
         h.addEventListener('touchstart', function (e) {
@@ -750,6 +809,9 @@
             e.stopPropagation();
             applySide(!root.classList.contains('x-side'));
         });
+        /* 必须挂在 dialog 里：dialog 是 top layer，body 上的 fixed 元素
+         * z-index 再高也会被它整个盖住、elementFromPoint 永远命中 dialog。
+         * 不裁 dialog、只裁 .device-view，拉手就能超出 dialog 贴到窗口边缘。 */
         dlg.appendChild(h);
     }
 
@@ -765,9 +827,10 @@
     });
 
     detectPointer();
-    window.addEventListener('resize', function () { detectPointer(); watchCanvas(); keepTouchInSync(); });
+    uiScale();
+    window.addEventListener('resize', function () { detectPointer(); uiScale(); watchCanvas(); keepTouchInSync(); });
     window.addEventListener('orientationchange', function () {
-        setTimeout(function () { watchCanvas(); keepTouchInSync(); }, 300);
+        setTimeout(function () { detectPointer(); uiScale(); watchCanvas(); keepTouchInSync(); }, 300);
     });
 
     var lastOpen = false;
@@ -781,6 +844,7 @@
             buildEdge(dlg);
             buildBackdrop(dlg);
             if (!lastOpen) {
+                uiScale();
                 var want = false;
                 try { want = localStorage.getItem(LS_FULL) === '1'; } catch (e) {}
                 // 主屏 PWA（无地址栏）里默认就全屏：主人要的本来就是"打开就是满屏"
@@ -792,6 +856,9 @@
             keepTouchInSync();
         } else if (lastOpen) {
             applySide(false);
+            closeQMenu();
+            var hb = document.querySelector('body > .x-edge-handle');
+            if (hb) hb.remove();
             stopTouchSync();
             bar = null;
             host = null;
@@ -848,4 +915,45 @@
       try { console.log('[x] 下行实测 ' + mbps + ' Mbps'); } catch (e) {}
     })
     .catch(function () { window.__xSpeedProbe = false; });
+})();
+
+
+/* ── ① Ctrl 拖鼠标会触发 scrcpy 的“模拟双指”并画青绿线 → 按住 Ctrl 时拦掉鼠标事件
+      ② 自动勾选 UHID（中文输入法必须走 UHID，否则只发物理键码，打不出拼音）
+      2026-11-30 */
+(function () {
+  if (window.__xUhidAuto) return;
+  window.__xUhidAuto = true;
+
+  ['mousemove', 'mousedown', 'mouseup', 'wheel', 'click', 'dblclick'].forEach(function (t) {
+    document.addEventListener(t, function (ev) {
+      if (ev.ctrlKey) { ev.stopPropagation(); }
+    }, true);
+  });
+
+  var handled = new WeakSet();
+  function playing(root) {
+    var v = root.querySelector('video');
+    if (v && v.videoWidth > 0) { return true; }
+    var cs = root.querySelectorAll('canvas');
+    for (var k = 0; k < cs.length; k++) {
+      if (cs[k].width > 10 && cs[k].height > 10) { return true; }
+    }
+    return false;
+  }
+  function tick() {
+    var list = document.querySelectorAll('input[type=checkbox][id^="input_uhid_input_"]');
+    for (var i = 0; i < list.length; i++) {
+      var cb = list[i];
+      if (handled.has(cb)) { continue; }
+      var root = cb.closest('dialog') || document;
+      if (!playing(root)) { continue; }
+      handled.add(cb);
+      if (!cb.checked) {
+        cb.click();
+        try { console.log('[x] 已自动启用 UHID 输入（中文输入法）'); } catch (e) {}
+      }
+    }
+  }
+  setInterval(tick, 1200);
 })();
