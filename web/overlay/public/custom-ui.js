@@ -957,3 +957,37 @@
   }
   setInterval(tick, 1200);
 })();
+
+
+/* ── UHID 自愈（2026-11-30）：会话重建后 scrcpy-server 那边的 UHID 设备没了，
+ * 前端却还拿着旧 id 发按键 → 服务端只回 "Unknown UHID id"，打字变回字母。
+ * 监听 WebSocket 重连：每次新连接建立后，把 UHID 开关关掉再打开，强制重建设备。 */
+(function () {
+  if (window.__xUhidRearm) return;
+  if (typeof window.WebSocket !== 'function') return;
+  window.__xUhidRearm = true;
+
+  function rearm() {
+    var cb = document.querySelector('input[type=checkbox][id^="input_uhid_input_"]');
+    if (!cb || !cb.checked) return;
+    cb.click();                                    // off → toggleUhid(false) 清理旧设备
+    setTimeout(function () { if (!cb.checked) { cb.click(); } }, 400);   // on → 重建
+    try { console.log('[x] 会话重连，已重建 UHID 键盘'); } catch (e) {}
+  }
+
+  var Orig = window.WebSocket;
+  var opens = 0;
+  function Patched(url, protocols) {
+    var ws = protocols === undefined ? new Orig(url) : new Orig(url, protocols);
+    ws.addEventListener('open', function () {
+      opens++;
+      if (opens > 1) { setTimeout(rearm, 2500); }
+    });
+    return ws;
+  }
+  Patched.prototype = Orig.prototype;
+  ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function (k) {
+    try { Patched[k] = Orig[k]; } catch (e) {}
+  });
+  window.WebSocket = Patched;
+})();
