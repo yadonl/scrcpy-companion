@@ -551,3 +551,14 @@ html.x-touch dialog.connect-modal .control-buttons-list .control-button {
     -webkit-touch-callout: none;
     touch-action: manipulation;
 }
+
+/* 容器化部署：这两条提示在我们的拓扑下都不成立 ——
+ * 1) .bookmark-reminder 写的是 ws-scrcpy 的内网端口，而对外是 gate 的 GATE_PORT，
+ *    照着它收藏会收藏到一个打不开的地址；
+ * 2) .admin-scope-banner 说「同网段谁都能访问、管理员操作只限本机」，
+ *    但我们前面有令牌门（gate），听回环的 8000 局域网根本进不来。
+ * 普通人看到这两条只会困惑，直接隐藏。 */
+.bookmark-reminder,
+.admin-scope-banner {
+    display: none !important;
+}

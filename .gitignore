@@ -33,3 +33,6 @@ libusb-1.0.dll
 .idea/
 Thumbs.db
 desktop.ini
+
+# docker compose 的数据卷（令牌/证书/db）
+docker/data/

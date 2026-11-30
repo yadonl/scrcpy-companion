@@ -171,16 +171,19 @@ function pickDevice(tries, cb) {
 // `--set 0` instead of keyevent 164: 164 is a toggle, so it needs a dumpsys
 // round-trip first to know the current state — that pushed the whole command
 // past 600ms and the phone still audibly leaked. --set 0 is idempotent.
-const MUTE_CMD =
-  "cmd media_session volume --stream 3 --set 0 >/dev/null 2>&1; " +
-  "cmd media_session dispatch pause >/dev/null 2>&1" + STATE_0 + "; echo done";
-
 /* Write the phone-side state file whenever we mute.
  * xy_audio2.sh uses it to decide whether the volume still needs restoring; if the
  * gate mutes without touching it, the script thinks "already unmuted" and never
  * restores — the owner saw exactly that: log silent, no sound, had to raise the
- * volume by hand. */
+ * volume by hand.
+ *
+ * 必须在 MUTE_CMD 之前声明：这里用的是 const，写在下面就落进 TDZ，
+ * 整个文件在 require 阶段直接 ReferenceError（踩过）。 */
 const STATE_0 = "; echo 0 > /data/local/tmp/xy_audio.state 2>/dev/null";
+
+const MUTE_CMD =
+  "cmd media_session volume --stream 3 --set 0 >/dev/null 2>&1; " +
+  "cmd media_session dispatch pause >/dev/null 2>&1" + STATE_0 + "; echo done";
 
 /* Soft mute: volume to 0 only, leave the audio source alone.
  * Used when the WebSocket drops (phone locked, iPhone backgrounded, 4G hiccup).
@@ -209,7 +212,9 @@ function scheduleUnmute() {
   if (unmuteTimer) clearTimeout(unmuteTimer);
   unmuteTimer = setTimeout(() => {
     unmuteTimer = null;
-    quickSerial((err, serial) => { if (!err) runShellOrFallback(serial, UNMUTE_CMD); });
+    // 注意：这里原来写的是 quickSerial(...)，但本文件从没定义过它 ——
+    // 恢复音量的定时器一触发就 ReferenceError，整进程崩。用现成的 pickDevice。
+    pickDevice(3, (err, serial) => { if (!err) runShellOrFallback(serial, UNMUTE_CMD); });
   }, 3000);
 }
 

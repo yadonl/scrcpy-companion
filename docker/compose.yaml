@@ -1,0 +1,21 @@
+# 一条命令起：
+#   docker compose -f docker/compose.yaml up -d --build
+#
+# 必须 network_mode: host —— 容器里的 adb 要发现局域网里的手机（mDNS 跨不了
+# bridge 网络），而且 gate 只把 ws-scrcpy 绑在 127.0.0.1，宿主的回环就是容器的回环。
+services:
+  cast:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: xiaoyue-android-cast:0.5.13
+    container_name: xy-cast
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      WS_PORT: "8000"      # 内部端口，只绑 127.0.0.1
+      GATE_PORT: "9443"    # 对局域网开放这个（被别的服务占了就改）
+      # EXTRA_SAN: "cast.example.com"   # 用自己域名/公网访问时填，证书一起签进去
+      # ANDROID_ADB_SERVER_PORT: "5037" # 宿主已经跑着别的 adb server 时改一个
+    volumes:
+      - ./data:/data       # 令牌、证书、db、日志、adbkey 都在这里，删容器不丢

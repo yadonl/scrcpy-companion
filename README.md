@@ -51,7 +51,29 @@ iOS 和安卓之间那道墙，本质上不是硬件墙，是"账号墙"：想�
 
 三者的页面完全一样：令牌门、工具栏、截图、横屏、安全区，换网络不用换用法。
 
-## 三条使用路径
+## 几条使用路径
+
+### 0) NAS / Docker：一条命令，不用装 Node，也不用编译器
+
+```bash
+docker compose -f docker/compose.yaml up -d --build
+docker logs -f xy-cast        # 打印访问地址和令牌
+```
+
+镜像里已经烘好了 ws-scrcpy-web（含下面的体验增强）、adb、scrcpy-server 和**编译过的 node-pty** —— 宿主只要装了 Docker，不需要 Node、g++、git。
+
+- **必须 `--network host`**：容器里的 adb 要发现局域网里的手机，mDNS 跨不过 bridge 网络。对外只开 `GATE_PORT`（默认 9443），ws-scrcpy 本体仍然只绑回环。
+- 9443 被别的服务（比如你自己的 nginx）占了，改 `GATE_PORT` 就行。
+- 第一次用先配对你的手机，之后不用再配：
+
+```bash
+docker exec -it xy-cast adb pair <手机IP:配对端口>     # 手机「无线调试」→ 使用配对码配对设备
+docker exec -it xy-cast adb connect <手机IP:调试端口>
+```
+
+- 令牌、证书、adbkey、数据库都在 `docker/data/`，删掉容器不会丢。
+
+> 实测：飞牛 fnOS / x86_64。镜像基底是 `node:24-trixie-slim` —— bookworm 的 glibc 2.36 跑不起上游 dist 无条件 import 的 velopack 原生模块，会「构建成功、启动即退出」。ARM 机型暂不支持（platform-tools 没有官方 ARM 版）。
 
 ### 1) iPhone / iPad：一条命令起网页端，Safari 打开就能操作（不装 App）
 
