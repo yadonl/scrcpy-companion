@@ -685,3 +685,13 @@ html:not(.x-touch).x-land .x-edge-handle:hover {
 html:not(.x-touch).x-land.x-edge-in .x-edge-handle {
     bottom: 0;
 }
+
+
+/* 2026-12-01 桌面窗口模式：投屏中把 <dialog> 背板刷成不透明深色。
+ * 原背板是 rgba(0,0,0,.45) 半透明遮罩 —— Chromium 窗口最小宽度 500 CSS px
+ * （125% 缩放 = 625 物理像素），画面按高度撑满只要约 350 CSS px，右边那一条就会
+ * 把底下的设备列表 / 管理员提示透出来（"Set up sign-in"、"pairing code" 之类）。
+ * 刷成 theme 色后右边只剩一条干净的深色边；触屏端(html.x-touch)不受影响。 */
+html:not(.x-touch) dialog.connect-modal[open]::backdrop {
+    background: #0b0b0d;
+}
