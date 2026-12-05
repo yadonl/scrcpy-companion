@@ -396,6 +396,19 @@ async function handle(req, res) {
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': buf.length, 'cache-control': 'no-store' });
       return res.end(buf);
     }
+    // 把本机的一张图借这道门发出去（主人手机/外网打不开内网 8199 时用）。
+    // 只给固定的几个文件，不做目录遍历：/x/img/<name> → /var/qr/<name>
+    if (req.method === 'GET' && u.pathname.startsWith('/x/img/')) {
+      const name = u.pathname.slice('/x/img/'.length);
+      if (!/^[A-Za-z0-9._-]+\.png$/.test(name)) { res.writeHead(400); return res.end('bad name'); }
+      const dir = process.env.XIMG_DIR || '/vol1/@appdata/webapi/static';
+      const fp = require('path').join(dir, name);   // 注意：本作用域后面有 const path=…，这里不能用 path
+      return fs.readFile(fp, (e, buf) => {
+        if (e) { res.writeHead(404); return res.end('not found'); }
+        res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
+        res.end(buf);
+      });
+    }
     // Silence the phone before the page lets the stream go (the page beacons
     // this on pagehide, and a closing toolbar button calls it first).
     if (req.method === 'POST' && u.pathname === '/x/unmute') {
