@@ -24,30 +24,44 @@ web/run.sh url      # 打印 iPhone 该打开的地址和令牌
 前置：
 
 - 一台**常开**的机器（NAS、小主机、树莓派、Mac 都行）
-- **Node.js 18 / 20 / 22 LTS**（Node 26 这种过新的版本，原生模块多半编不过）
-- `git`、`openssl`、**C++ 构建工具链**（ws-scrcpy 依赖 node-pty，没预编译包就现场编译）
+- **Node.js 24+**（`ws-scrcpy-web` v0.5.13 的 `engines` 就是 `>=24`，启动时要 `node:sqlite`；Node 20 会直接 `ERR_UNKNOWN_BUILTIN_MODULE`）
+- `git`、`openssl`、`python3`、**C++ 构建工具链**（node-pty 没预编译包就现场编译）
   - Debian/Ubuntu/飞牛：`apt-get install -y build-essential python3`
   - Alpine：`apk add build-base python3`
   - macOS：`xcode-select --install`
-
-  > 缺工具链时，**换成 Node 20 也一样编不过**（实测报错都是 `gyp ERR! not ok`），真因是 C++ 编译器，不是 Node 版本。
-- 安卓机和这台机器在同一个局域网，手机上打开「无线调试」
+- 安卓机 USB 插在这台机器上（**USB 调试**授权过），或者同一局域网里开着**无线调试**
 
 ```bash
 cd web
-./run.sh setup      # 第一次：克隆 ws-scrcpy + npm install + 构建，几分钟
+./run.sh setup      # 第一次：克隆 ws-scrcpy-web(fork v0.5.13) + overlay + npm install + 构建
 ./run.sh start
-./run.sh url
+./run.sh url        # 打印带令牌的地址
 ```
 
-`setup` 会做四件事：
+`setup` 会做这些事（顺序即修复顺序，别跳）：
 
-| 产物 | 说明 |
+| 步骤 | 说明 |
 |---|---|
-| `web/ws-scrcpy/` | 上游 [NetrisTV/ws-scrcpy](https://github.com/NetrisTV/ws-scrcpy)，自动 clone |
-| `web/certs/` | 自签证书，SAN 自动带上你机器的局域网 IP；397 天有效，快到期或 IP 变了 `start` 会自动重签 |
-| `web/.env` | 端口与 `GATE_TOKEN`（随机 24 位，权限 600） |
-| `web/logs/` | `ws.log` / `gate.log` |
+| clone `bilbospocketses/ws-scrcpy-web` **v0.5.13** | **不是**上游 `NetrisTV/ws-scrcpy`。装错仓库界面就是裸的 Device Tracker，没有工具栏/横屏/安全区 |
+| `./overlay/apply.sh` | 覆盖定制前端（工具栏、横屏、截图、UHID 键盘-only 等） |
+| `npm install` + `npm rebuild node-pty` | 缺 g++ 会失败 |
+| `npm run build`（带 `SWC_NATIVE_BINDING_CACHE`） | `@swc/core` 要求缓存目录的祖先不能被组内他人写，否则 `Failed to load native binding` |
+| `neutralize_velopack` | 原生模块要 GLIBC 2.39，Debian 12 是 2.36 → 换成空实现（只影响自动更新） |
+| `patch_fixed_token.py` | 把 app 令牌钉成 `.env` 里的 `GATE_TOKEN`，否则**每次重启浏览器都要重拿 cookie** |
+| `seed_app_state`（`start` 时） | 在 `~/.local/share/WsScrcpyWeb/` 写 `config.json`（`firstRunComplete:true`）并放入 adb / scrcpy-server，首启不弹向导、不联网下载 |
+
+产物：`web/ws-scrcpy/`（前端源码与 dist）、`web/certs/`（自签证书，SAN 自动带本机 IP）、`web/.env`（端口 + `GATE_TOKEN`）、`web/logs/`。
+
+### 一次成就别踩这些（全部真实踩过）
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 界面是裸的 Device Tracker | clone 了上游 `NetrisTV/ws-scrcpy` | 换 fork v0.5.13 + overlay |
+| 首启弹「install for all users?」→ 403 | 装 `/opt`+systemd 要 sudo，浏览器写不进 `firstRunComplete` | 由 `seed_app_state` 预写 `config.json` |
+| 设备列表空白、扫描「connection lost」 | 门的 `Host`/`Origin` 与上游不同源，app 判 `cross-origin`/`DNS rebinding` 关掉 WS | `gate.js` 转发时改写 `host`、`origin`（HTTP + upgrade 两条路） |
+| 重启后所有接口 403 | app 令牌是进程内随机值 | `patch_fixed_token.py` + `WS_SCRCPY_TOKEN=$GATE_TOKEN` |
+| 点画面出现黑鼠标指针 | UHID 同时造了虚拟鼠标 | `toggleUhid` 只挂 UHID 键盘（中文输入法仍可用），触摸走正常注入 |
+| 豆包/liveview 也要 Chrome | 别为投屏再装一份 Chromium | 共用机器上已有的那份 |
 
 ## 让 ws-scrcpy 看见手机
 

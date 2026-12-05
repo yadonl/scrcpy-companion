@@ -1013,16 +1013,11 @@ export class StreamClientScrcpy
             this.uhidKeyboard = new UhidKeyboardHandler(this.uhidManager);
             this.uhidKeyboard.attach();
 
-            if (this.player) {
-                this.uhidMouse = new UhidMouseHandler(this.uhidManager, this.player.getTouchableElement());
-                this.uhidMouse.attach();
-            }
+            // 只挂 UHID 键盘（中文输入法必须走 UHID），不挂 UHID 鼠标：
+            // 一旦挂上 UHID 鼠标，安卓会画出系统指针（就是那个黑箭头），并且鼠标事件不再走触摸注入。
+            // 触摸仍交给 touchHandler —— 鼠标点哪就点哪，不带指针。
 
-            // Disable existing touch handler
-            this.touchHandler?.release();
-            this.touchHandler = undefined;
-
-            // Disable existing keyboard handler
+            // Disable existing keyboard handler（键盘已由 UHID 接管，避免重复注入）
             KeyInputHandler.removeEventListener(this);
         } else {
             this.uhidKeyboard?.detach();

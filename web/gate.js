@@ -104,6 +104,15 @@ function ok(req) {
   return !!t && safeEq(t, TOKEN);
 }
 
+// 浏览器手里可能是很久以前那个随机令牌（app 只在缺 cookie 时才下发，旧值永远不会被换掉）。
+// 门这层已经用令牌验过人，所以把 app 的 cookie 统一改写成当前固定令牌，旧 cookie 也能直接用。
+function normalizeAppCookie(raw) {
+  const keep = String(raw || '').split(';').map(s => s.trim())
+    .filter(s => s && !s.startsWith('ws_scrcpy_token='));
+  keep.push('ws_scrcpy_token=' + TOKEN);
+  return keep.join('; ');
+}
+
 const LOGIN = `<!doctype html><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Android · 解锁</title>
@@ -348,10 +357,30 @@ async function handle(req, res) {
     // strip the token from the proxied URL so it does not leak into logs/history
     const path = u.pathname + (u.search ? '?' + new URLSearchParams([...u.searchParams].filter(([k]) => k !== 'token')).toString() : '');
     const headers = Object.assign({}, req.headers, { host: `${tHost}:${TPORT}` });
+    // 门后面是"持有令牌才能进"的可信边界：把 nginx 带进来的客户端 IP 抹掉，
+    // 否则 app 会把局域网浏览器当远程 → 管理动作（配对/装服务）回"需要管理员账号"，
+    // 扫描 WS 也会被掐断（表现为 "Scan connection lost before completion"）。
+    delete headers['x-forwarded-for'];
+    delete headers['x-real-ip'];
+    delete headers['forwarded'];
+    headers.cookie = normalizeAppCookie(headers.cookie);
+    // app 会校验 WS/HTTP 的 Origin 要和 Host 同源，否则 close 4002 "cross-origin request rejected"
+    // （日志里就是这条，导致设备列表永远空、扫描中途断）。门后面是回环上游，把 Origin 一起改掉。
+    if (headers.origin) headers.origin = `http://${tHost}:${TPORT}`;
     const p = upstreamLib.request(
       { host: tHost, port: TPORT, method: req.method, path, headers,
         ...(TLS_UPSTREAM ? { rejectUnauthorized: false } : {}) },
-      (pr) => { res.writeHead(pr.statusCode || 502, pr.headers); pr.pipe(res); }
+      (pr) => {
+        const h = Object.assign({}, pr.headers);
+        // 用 ?token= 直接打开时，顺手把门的 cookie 种上，后面的 js/css 子请求才不会被打回登录页
+        // （否则页面白屏：bundle.js 拿回来的是登录页 HTML）
+        const hadCookie = /(?:^|;\s*)ar_token=/.test(req.headers.cookie || '');
+        if (!hadCookie && ok(req)) {
+          h['set-cookie'] = [].concat(h['set-cookie'] || [], `${COOKIE}=${TOKEN}; Path=/; HttpOnly; SameSite=Strict`).flat();
+        }
+        res.writeHead(pr.statusCode || 502, h);
+        pr.pipe(res);
+      }
     );
     p.on('error', (e) => { res.writeHead(502); res.end('upstream: ' + e.message); });
     req.pipe(p);
@@ -447,7 +476,13 @@ server.on('upgrade', (req, socket, head) => {
   if (!ok(req)) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
   const up = net.connect(TPORT, tHost, () => {
     const lines = [`${req.method} ${injectProfile(req.url, req)} HTTP/1.1`];
-    for (const [k, v] of Object.entries(req.headers)) lines.push(`${k}: ${v}`);
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (/^(x-forwarded-for|x-real-ip|forwarded)$/i.test(k)) continue; // 同 HTTP：别让 app 把局域网浏览器当远程
+      if (k.toLowerCase() === 'cookie') { lines.push(`${k}: ${normalizeAppCookie(v)}`); continue; }
+      if (k.toLowerCase() === 'origin') { lines.push(`${k}: http://${tHost}:${TPORT}`); continue; } // 见 HTTP 分支的同源说明
+      if (k.toLowerCase() === 'host') { lines.push(`${k}: ${tHost}:${TPORT}`); continue; } // app 校验 host 白名单（防 DNS rebinding），必须和 Origin 同源
+      lines.push(`${k}: ${v}`);
+    }
     up.write(lines.join('\r\n') + '\r\n\r\n');
     if (head && head.length) up.write(head);
     up.pipe(socket);

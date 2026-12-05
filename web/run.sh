@@ -28,10 +28,11 @@ log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
 die() { printf 'x %s\n' "$*" >&2; exit 1; }
 
 need_node() {
-  command -v "$NODE_BIN" >/dev/null 2>&1 || die "需要 Node.js 18/20/22（找不到 $NODE_BIN）"
+  command -v "$NODE_BIN" >/dev/null 2>&1 || die "需要 Node.js 24+（找不到 $NODE_BIN）"
   local v; v=$("$NODE_BIN" -v | tr -d 'v' | cut -d. -f1)
-  [ "$v" -ge 18 ] || die "Node 版本太低：$("$NODE_BIN" -v)，需要 >=18"
-  [ "$v" -le 22 ] || log "警告：Node $v 偏新，ws-scrcpy 的原生模块可能编不过，建议 20 LTS"
+  # ws-scrcpy-web v0.5.13 的 engines 写 >=24，启动时 require('node:sqlite')；
+  # Node 20 会直接 ERR_UNKNOWN_BUILTIN_MODULE。
+  [ "$v" -ge 24 ] || die "Node 版本太低：$("$NODE_BIN" -v)，需要 >=24（本机可用 ~/hermes/tools/node-26.x）"
 }
 
 # ws-scrcpy 依赖 node-pty（原生模块），没有预编译包时要用 node-gyp 现场编
@@ -112,13 +113,23 @@ setup() {
   need_toolchain
   command -v git >/dev/null 2>&1 || die "需要 git"
   if [ ! -d "$WSREPO/.git" ]; then
-    log "拉取 ws-scrcpy（上游）"
-    git clone --depth 1 https://github.com/NetrisTV/ws-scrcpy.git "$WSREPO" || die "clone 失败"
+    log "拉取 ws-scrcpy-web（fork v0.5.13 = e5eb76e，不是上游 NetrisTV）"
+    git clone --depth 1 --branch v0.5.13 https://github.com/bilbospocketses/ws-scrcpy-web.git "$WSREPO" \
+      || die "clone 失败（网络？本机没公网时先设 https_proxy）"
+    ( cd "$APP" && ./overlay/apply.sh "$WSREPO" ) || die "overlay 覆盖失败"
   fi
   log "安装依赖并构建（几分钟，第一次慢）"
-  ( cd "$WSREPO" && npm install --no-audit --no-fund ) || die "npm install 失败（多半是 node-pty 编译失败，见上面的工具链提示）"
-  ( cd "$WSREPO" && "$NODE_BIN" -e "require('node-pty')" ) || die "node-pty 没装好：先装 build-essential 再重跑 setup"
-  ( cd "$WSREPO" && npm run dist ) || die "构建失败"
+  ( cd "$WSREPO" && npm install --no-audit --no-fund ) || die "npm install 失败"
+  # 没有预编译包时要现场编 node-pty；缺 g++ 先装 build-essential
+  ( cd "$WSREPO" && npm rebuild node-pty ) || die "node-pty 编译失败：先装 build-essential 再重跑 setup"
+  ( cd "$WSREPO" && "$NODE_BIN" -e "require('node-pty')" ) || die "node-pty 没装好"
+  # @swc/core 要求缓存目录的祖先不能被组内他人写，否则 "Failed to load native binding"
+  local swc="${SWC_NATIVE_BINDING_CACHE:-/tmp/swc-cache-$(id -u)}"
+  mkdir -p "$swc" && chmod 700 "$swc"
+  ( cd "$WSREPO" && SWC_NATIVE_BINDING_CACHE="$swc" npm run build ) || die "构建失败"
+  neutralize_velopack
+  # app 令牌默认是进程内随机值（重启就换，浏览器旧 cookie 全 403），这里钉住它
+  python3 "$APP/patch_fixed_token.py" || log "警告：固定令牌补丁没打上，重启后浏览器需要重新加载才能恢复"
   log "构建完成（产物在 $WSREPO/dist）"
   gen_cert
   if [ ! -f "$ENVF" ]; then
@@ -131,8 +142,46 @@ EOF
     chmod 600 "$ENVF"
     log "已生成访问令牌，写在 $ENVF"
   fi
-  write_ws_config
   log "完成。下一步：./web/run.sh start"
+}
+
+# velopack 的原生模块要 GLIBC 2.39，Debian 12（2.36）加载即崩。它只服务自动更新，
+# 网页端根本不用 —— 换成一个同名的空实现（原包改名 .real 留档）。
+neutralize_velopack() {
+  local v="$WSREPO/node_modules/velopack"
+  [ -d "$v" ] || return 0
+  ( cd "$WSREPO" && "$NODE_BIN" -e "require('velopack')" ) >/dev/null 2>&1 && return 0
+  log "velopack 原生模块不兼容（需 GLIBC 2.39），换成空实现"
+  [ -d "$v.real" ] || mv "$v" "$v.real"
+  mkdir -p "$v"
+  printf '%s\n' '{"name":"velopack","version":"1.2.1","main":"index.js"}' > "$v/package.json"
+  cat > "$v/index.js" <<'JS'
+'use strict';
+class VelopackApp { static build(){ return new VelopackApp(); } run(){ return this; }
+  setAutoApplyOnStartup(){ return this; } setArgs(){ return this; }
+  onFirstRunFastExit(){ return this; } onBeforeUninstallFastExit(){ return this; }
+  onAfterUpdateFastExit(){ return this; } onRestarted(){ return this; } onRestartRequested(){ return this; } }
+module.exports = new Proxy({ VelopackApp }, { get(t,k){ return k in t ? t[k] : () => {}; } });
+JS
+}
+
+# app 自己的状态（config.json + 依赖二进制）在数据根里，@appdata 被清时会一起没。
+# 每次 start 都幂等补一次，避免首启弹「装服务」向导、或去公网下载 adb/scrcpy-server。
+seed_app_state() {
+  local st="${WSSCRCPY_DATA_ROOT:-$HOME/.local/share/WsScrcpyWeb}"
+  mkdir -p "$st/dependencies/adb" "$st/dependencies/scrcpy-server"
+  if [ ! -f "$st/config.json" ]; then
+    cat > "$st/config.json" <<EOF
+{"firstRunComplete":true,"installMode":"user","autoUpdate":false,"updateCheckIntervalMinutes":60,"channel":"stable","githubOwner":"bilbospocketses","webPort":$UPSTREAM_PORT,"allowRemoteAdmin":false}
+EOF
+    log "写入 app 首次运行状态（firstRunComplete=true）"
+  fi
+  if [ -x "$WSREPO/dependencies/adb/adb" ] && [ ! -x "$st/dependencies/adb/adb" ]; then
+    cp -a "$WSREPO/dependencies/adb/." "$st/dependencies/adb/" && log "内置 adb 已就位"
+  fi
+  if [ -f "$WSREPO/assets/scrcpy-server" ] && [ ! -f "$st/dependencies/scrcpy-server/scrcpy-server" ]; then
+    cp -f "$WSREPO/assets/scrcpy-server" "$st/dependencies/scrcpy-server/scrcpy-server" && log "内置 scrcpy-server 已就位"
+  fi
 }
 
 running() { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
@@ -154,7 +203,19 @@ start() {
   # shellcheck disable=SC1090
   set -a; . "$ENVF"; set +a
   mkdir -p "$APP/logs"
-  write_ws_config
+  # 已经构建过、但补丁没打（手工 rebuild 过）时补一刀；幂等，不打也无害
+  python3 "$APP/patch_fixed_token.py" >/dev/null 2>&1 || true
+  seed_app_state
+  # 依赖下载（adb / scrcpy-server / node）走本机代理；Node 的 fetch 需要 NODE_USE_ENV_PROXY 才会读代理变量
+  export NODE_USE_ENV_PROXY=1
+  export https_proxy="${https_proxy:-http://127.0.0.1:7890}"
+  export http_proxy="${http_proxy:-http://127.0.0.1:7890}"
+  export no_proxy="${no_proxy:-127.0.0.1,localhost,192.168.0.0/16,10.0.0.0/8}"
+  # app 的 ws_scrcpy_token 是进程内随机值（重启就换，浏览器旧 cookie 全 403）。
+  # dist/index.js 已打补丁读这个变量；钉成 gate 令牌，重启后浏览器不用重拿 cookie。
+  export WS_SCRCPY_TOKEN="${WS_SCRCPY_TOKEN:-$GATE_TOKEN}"
+  # 注：本机跑的是 bilbospocketses/ws-scrcpy-web（JSON 配置、默认 8000），
+  # 上游那套 YAML + WS_SCRCPY_CONFIG 会让它启动即崩（JSON.parse 报错），故不写、不传。
 
   if ! running "$APP/.ws.pid"; then
     log "启动 ws-scrcpy :$UPSTREAM_PORT（只绑 127.0.0.1）"
@@ -162,7 +223,7 @@ start() {
     # 无鉴权的手机控制面板敞开在局域网上；这个 preload 把它钉在回环。
     # WS_SCRCPY_CONFIG：上游只认这个环境变量，不认 UPSTREAM_PORT。
     ( cd "$WSREPO/dist" || exit 1
-      WS_SCRCPY_CONFIG="$WSCONF" spawn_bg "$APP/logs/ws.log" \
+      spawn_bg "$APP/logs/ws.log" \
         "$NODE_BIN" --require "$APP/loopback.js" index.js > "$APP/.ws.pid" )
     sleep 3
   fi
