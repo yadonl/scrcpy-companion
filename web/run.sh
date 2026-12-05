@@ -206,6 +206,10 @@ start() {
   # 已经构建过、但补丁没打（手工 rebuild 过）时补一刀；幂等，不打也无害
   python3 "$APP/patch_fixed_token.py" >/dev/null 2>&1 || true
   seed_app_state
+  # gate 的「关投屏静音」和截图都靠 adb；守护拉起时 PATH 里没有 adb，必须给绝对路径
+  local _adb="$HOME/.local/share/WsScrcpyWeb/dependencies/adb/adb"
+  [ -x "$_adb" ] || _adb="$WSREPO/dependencies/adb/adb"
+  [ -x "$_adb" ] && export ADB_BIN="$_adb"
   # 依赖下载（adb / scrcpy-server / node）走本机代理；Node 的 fetch 需要 NODE_USE_ENV_PROXY 才会读代理变量
   export NODE_USE_ENV_PROXY=1
   export https_proxy="${https_proxy:-http://127.0.0.1:7890}"

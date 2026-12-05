@@ -21,6 +21,8 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const net = require('net');
 const http = require('http');
 const https = require('https');
@@ -47,7 +49,20 @@ const COOKIE = 'ar_token';
 // Screenshot: the mirror page has no scrcpy control channel, so the built-in
 // screenshot button does nothing. POST /x/screenshot uses adb on this machine
 // instead and drops the PNG into the phone's own gallery.
-const ADB_BIN = process.env.ADB_BIN || 'adb';
+// adb 的解析顺序：显式 ADB_BIN → app 数据根里的那份 → 仓库自带那份 → PATH 里的 adb。
+// 定成绝对路径很重要：gate 常由守护脚本拉起，PATH 里根本没有 adb，
+// 于是"关投屏自动静音"会静默失败（手机会外放）—— 2026-12-05 复现过一次。
+function resolveAdb() {
+  if (process.env.ADB_BIN) return process.env.ADB_BIN;
+  const cands = [
+    path.join(os.homedir(), '.local', 'share', 'WsScrcpyWeb', 'dependencies', 'adb', 'adb'),
+    path.join(__dirname, 'ws-scrcpy', 'dependencies', 'adb', 'adb'),
+    path.join(__dirname, 'ws-scrcpy', 'dependencies', 'adb', 'adb.exe'),
+  ];
+  for (const c of cands) { try { if (fs.existsSync(c)) return c; } catch {} }
+  return 'adb';
+}
+const ADB_BIN = resolveAdb();
 const SHOT_DIR = process.env.SHOT_DIR || '/sdcard/DCIM/Screenshots';
 
 if (!CERT || !KEY || !TOKEN) {
@@ -206,24 +221,62 @@ const MUTE_SOFT = "cmd media_session volume --stream 3 --set 0 >/dev/null 2>&1" 
  * xy_audio2.sh runs in Android's in_active_bg cgroup and gets throttled — its 1s
  * poll slows down or stalls, which is why "come back from background" had no sound.
  * The gate holds a persistent adb shell and is not subject to that policy.
- * Order matters: clear the Muted flag first, then set the volume — on vivo --set
- * only changes the channel volume, and a lingering Muted flag keeps it silent
- * (measured: log said "restored to 15" while the phone stayed at 0). */
-const UNMUTE_CMD = "v=$(cat /data/local/tmp/xy_vol 2>/dev/null); "
-  + "case \"$v\" in ''|*[!0-9]*) v=15 ;; esac; "
-  + "if [ \"$v\" -lt 1 ]; then v=15; fi; "
-  + "if [ \"$(dumpsys audio 2>/dev/null | grep -A1 '^- STREAM_MUSIC:' | grep -m1 'Muted:' | awk '{print $2}')\" = 'true' ]; then input keyevent 164; fi; "
-  + "cmd media_session volume --stream 3 --set $v >/dev/null 2>&1; "
-  + "echo 1 > /data/local/tmp/xy_audio.state; echo done";
+ * 2026-12-05 回归：AudioService 刚被 --set 0 打过时会吞掉紧随其后的 --set，
+ * 且旧版那段 dumpsys/keyevent 164 的兜底会把状态又翻回去 → 关掉投屏再打开，
+ * 音量一直卡在 0。现在改成「设一次、读回校验、失败重试 4 次」。 */
+const UNMUTE_CMD = 'v=$(cat /data/local/tmp/xy_vol 2>/dev/null); '
+  + 'case "$v" in ""|*[!0-9]*) v=14 ;; esac; [ "$v" -ge 1 ] || v=14; '
+  + 'i=0; while [ $i -lt 4 ]; do '
+  + 'cmd media_session volume --stream 3 --set "$v" >/dev/null 2>&1; '
+  + 's=$(cmd media_session volume --stream 3 --get 2>/dev/null | sed -n "s/.*is \\([0-9]*\\) .*/\\1/p"); '
+  + '[ "$s" = "$v" ] && break; i=$((i+1)); sleep 0.4; done; '
+  + 'echo 1 > /data/local/tmp/xy_audio.state; echo done';
 
 let unmuteTimer = null;
+
+// 用 Node 分步发 adb，而不是塞一整个 shell 脚本字符串 ——
+// 手机 mksh 里 `$(... sed ...)` 的引号在经 adb shell 传输时会被吃掉，
+// 命令“打印 done 但音量没变”（实测多次）。分步执行还能读回校验、重试。
+function adbShell(serial, cmd, cb) {
+  execFile(ADB_BIN, ['-s', serial, 'shell', cmd], { timeout: 20000 }, (e, out, err) => cb(e, out, err));
+}
+function readVolume(serial, cb) {
+  adbShell(serial, 'cmd media_session volume --stream 3 --get', (e, out) => {
+    const m = /(\d+)\s+in range/.exec(String(out || ''));
+    cb(e ? null : (m ? parseInt(m[1], 10) : null));
+  });
+}
+function unmutePhone(serial, attempt, cb) {
+  attempt = attempt || 0;
+  console.error(`[x] 恢复音量 start serial=${serial} attempt=${attempt}`);
+  adbShell(serial, 'cat /data/local/tmp/xy_vol', (e, out) => {
+    let v = parseInt(String(out || '').trim(), 10);
+    if (!Number.isFinite(v) || v < 1) v = 14;
+    // vivo 上 --set 只改通道音量，不改 Muted 标志（标志还在就仍然静音）。
+    // 先看 dumpsys，确实 muted 才按 164 解（164 是 toggle，误按会把声音关掉）。
+    adbShell(serial, "dumpsys audio 2>/dev/null | grep -A1 '^- STREAM_MUSIC:' | grep -m1 'Muted:'", (e2, out2) => {
+      const muted = /Muted:\s*true/i.test(String(out2 || ''));
+      const doSet = () => adbShell(serial, `cmd media_session volume --stream 3 --set ${v}`, () => {
+        adbShell(serial, 'echo 1 > /data/local/tmp/xy_audio.state', () => {
+          readVolume(serial, (now) => {
+            if (now !== v && attempt < 3) return setTimeout(() => unmutePhone(serial, attempt + 1, cb), 400);
+            if (now !== v) console.error(`[x] 恢复音量失败: 目标 ${v}，现在 ${now}`);
+            cb && cb(now === v);
+          });
+        });
+      });
+      if (muted) adbShell(serial, 'input keyevent 164', doSet); else doSet();
+    });
+  });
+}
+
 function scheduleUnmute() {
   if (unmuteTimer) clearTimeout(unmuteTimer);
   unmuteTimer = setTimeout(() => {
     unmuteTimer = null;
     // 注意：这里原来写的是 quickSerial(...)，但本文件从没定义过它 ——
     // 恢复音量的定时器一触发就 ReferenceError，整进程崩。用现成的 pickDevice。
-    pickDevice(3, (err, serial) => { if (!err) runShellOrFallback(serial, UNMUTE_CMD); });
+    pickDevice(3, (err, serial) => { if (!err) unmutePhone(serial); });
   }, 3000);
 }
 
@@ -255,12 +308,14 @@ function shouldMuteNow() {
   return true;
 }
 
-function runShellOrFallback(serial, cmd) {
-  try {
-    ensureShell(serial).stdin.write(cmd + '\n');
-  } catch {
-    execFile(ADB_BIN, ['-s', serial, 'shell', cmd], { timeout: 8000 }, () => {});
-  }
+// 2026-12-05：常驻 adb shell 那条路在重装后不可靠 —— 写进已死的 shell 不会抛错，
+// 命令静默丢失（实测：静音/恢复都没执行，手机照样外放、音量卡 0）。
+// 改为每次直接 execFile adb，用读回结果判断成败；adb 客户端跑在 NAS 上，不受安卓 cgroup 限制。
+function runShellOrFallback(serial, cmd, done) {
+  execFile(ADB_BIN, ['-s', serial, 'shell', cmd], { timeout: 25000 }, (err, out, serr) => {
+    if (err) console.error('[x] adb shell 失败:', err.message);
+    if (done) done(err || null, out, serr);
+  });
 }
 
 function handleMute(req, res) {
@@ -288,7 +343,8 @@ function handleMute(req, res) {
 function handleUnmute(res) {
   pickDevice(2, (err, serial) => {
     if (err) return jsonOut(res, 503, { ok: false, error: err.message });
-    runShellOrFallback(serial, UNMUTE_CMD);
+    runShellOrFallback(serial, UNMUTE_CMD, null);
+    unmutePhone(serial);
     jsonOut(res, 200, { ok: true });
   });
 }
